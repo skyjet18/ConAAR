@@ -32,6 +32,11 @@ and can be enabled in the addon settings.
 - Enter or Right: open; Backspace, Left or Escape: go back.
 - `i`: load item details; `c`: context menu; `s`: addon settings; `q`: quit.
 
+The interface uses a Midnight Commander-inspired layout and colors when the
+terminal supports them, and falls back to monochrome otherwise. Addon text
+supports inline `[COLOR name]...[/COLOR]`, `[B]...[/B]`, `[I]...[/I]` and
+`[CR]` formatting.
+
 Selecting a resolved stream displays its URL and associated information; no
 player is launched. The addon HTTP proxy listens only on `127.0.0.1` and runs
 only while conaar is open, so proxy URLs stop working when conaar exits.

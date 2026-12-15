@@ -266,6 +266,13 @@ class HostTest(unittest.TestCase):
     def test_archivczsk_selector_delegates_to_existing_provider(self):
         code = '''
 import importlib.util, sys, types
+for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
+             "Plugins.Extensions.archivCZSK.engine"):
+    module = types.ModuleType(name)
+    module.__path__ = []
+    sys.modules[name] = module
+core_client = object()
+sys.modules["Plugins.Extensions.archivCZSK.engine"].client = core_client
 package = types.ModuleType("compat_test")
 package.__path__ = []
 sys.modules["compat_test"] = package
@@ -275,10 +282,47 @@ sys.modules[module.__name__] = module
 spec = importlib.util.spec_from_file_location("compat_test.compat", sys.argv[1])
 compat = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compat)
-assert compat.ContentProvider("provider", "addon", x=1) == (("provider", "addon"), {"x": 1})
+assert compat.client is core_client
+assert compat.ArchivCZSKContentProvider("provider", "addon", x=1) == (("provider", "addon"), {"x": 1})
 '''
         subprocess.run([sys.executable, '-c', code, os.path.join(REPO, 'tools_archivczsk',
                        'contentprovider', 'compat.py')], check=True)
+
+    def test_console_client_is_shared_with_cenc(self):
+        host = self.host('plugin_video_ivysilani')
+        host.load()
+        from conaar.host import client as console_client
+        from tools_archivczsk.contentprovider.compat import client
+        from tools_cenc import prdecrypt, wvdecrypt
+        self.assertIs(client, console_client)
+        self.assertIs(prdecrypt.client, client)
+        self.assertIs(wvdecrypt.client, client)
+
+    def test_core_client_when_cenc_is_imported_first(self):
+        code = '''
+import logging, sys, types
+logging.disable(logging.CRITICAL)
+sys.path.insert(0, sys.argv[1])
+for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
+             "Plugins.Extensions.archivCZSK.engine"):
+    module = types.ModuleType(name)
+    module.__path__ = []
+    sys.modules[name] = module
+core_client = types.SimpleNamespace(log=logging.getLogger("core"))
+sys.modules["Plugins.Extensions.archivCZSK.engine"].client = core_client
+version = types.ModuleType("Plugins.Extensions.archivCZSK.version")
+version.version = "4.0.0"
+sys.modules[version.__name__] = version
+installer = types.ModuleType("tools_archivczsk.player.installer")
+installer.run_exteplayer3_check_service = lambda: None
+sys.modules[installer.__name__] = installer
+from tools_cenc import prdecrypt, wvdecrypt
+from tools_archivczsk.contentprovider.compat import client
+assert client is core_client
+assert prdecrypt.client is core_client
+assert wvdecrypt.client is core_client
+'''
+        subprocess.run([sys.executable, '-c', code, REPO], check=True)
 
     def test_archivczsk_package_still_starts_player_service(self):
         code = '''
