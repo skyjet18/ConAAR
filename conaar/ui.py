@@ -264,7 +264,7 @@ class ConsoleUI:
     def bars(self, title, footer):
         height, width = self.screen.getmaxyx()
         self.fill(0, 0, width, 'black', 'cyan')
-        self.put(0, 1, title, width - 2, self.color_attr('black', 'cyan') | curses.A_BOLD)
+        self.put(0, 1, title, width - 2, self.color_attr('white', 'cyan') | curses.A_BOLD)
         self.fill(height - 1, 0, width, 'black', 'cyan')
         self.put(height - 1, 1, footer, width - 2, self.color_attr('black', 'cyan'))
 
