@@ -2,9 +2,12 @@
 import curses
 import json
 import logging
+import math
+import os
 import re
 import unicodedata
 
+from .artwork import ArtworkLoader, convert_image
 from .host import delete_colors
 
 
@@ -93,6 +96,35 @@ def rich_lines(text, width):
     return lines
 
 
+def terminal_palette():
+    palette = [
+        (curses.COLOR_BLACK, 0x000000), (curses.COLOR_RED, 0x800000),
+        (curses.COLOR_GREEN, 0x008000), (curses.COLOR_YELLOW, 0x808000),
+        (curses.COLOR_BLUE, 0x000080), (curses.COLOR_MAGENTA, 0x800080),
+        (curses.COLOR_CYAN, 0x008080), (curses.COLOR_WHITE, 0xc0c0c0),
+    ]
+    if curses.COLORS >= 16:
+        palette += [(index + 8, color) for index, color in enumerate(
+            (0x808080, 0xff0000, 0x00ff00, 0xffff00,
+             0x0000ff, 0xff00ff, 0x00ffff, 0xffffff))]
+    if curses.COLORS >= 256:
+        palette += [(16 + 36 * r + 6 * g + b,
+                     (levels[r] << 16) | (levels[g] << 8) | levels[b])
+                    for levels in ((0, 95, 135, 175, 215, 255),)
+                    for r in range(6) for g in range(6) for b in range(6)]
+        palette += [(232 + i, ((8 + 10 * i) << 16) | ((8 + 10 * i) << 8) | (8 + 10 * i))
+                    for i in range(24)]
+    return palette
+
+
+def nearest_color(rgb, palette):
+    def distance(entry):
+        value = entry[1]
+        return sum((rgb[index] - ((value >> shift) & 255)) ** 2
+                   for index, shift in enumerate((16, 8, 0)))
+    return min(palette, key=distance)[0]
+
+
 class ConsoleUI:
     def __init__(self, screen, host):
         self.screen = screen
@@ -105,6 +137,9 @@ class ConsoleUI:
         self.colors = False
         self.pairs = {}
         self.color_cache = {}
+        self.image_pairs = {}
+        self.image_render = None
+        self.image_color_failed = False
         host.ui = self
         screen.keypad(True)
         curses.curs_set(0)
@@ -114,8 +149,15 @@ class ConsoleUI:
                 self.colors = curses.COLORS >= 8 and curses.COLOR_PAIRS > 1
         except curses.error:
             log.warning('Terminal colors are unavailable', exc_info=True)
+        self.image_colors = 8
+        self.image_pair_start = 0
         if self.colors:
+            pair_limit = min(curses.COLOR_PAIRS, 256)
+            image_budget = (pair_limit - 1) // 3
+            self.image_colors = min(8, curses.COLORS, (math.isqrt(1 + 4 * image_budget) - 1) // 2)
+            self.image_pair_start = pair_limit - self.image_colors * (self.image_colors + 1)
             self.screen.bkgd(' ', self.color_attr('white', 'blue'))
+        self.artwork = ArtworkLoader(host.addon.path, lambda: host.addon.get_setting('verify_ssl'))
 
     def color_attr(self, foreground, background, selected=False):
         if not self.colors:
@@ -124,35 +166,14 @@ class ConsoleUI:
         if cache_key in self.color_cache:
             return self.color_cache[cache_key]
         rgb = COLORS.get(foreground, COLORS['white'])
-        palette = [
-            (curses.COLOR_BLACK, 0x000000), (curses.COLOR_RED, 0x800000),
-            (curses.COLOR_GREEN, 0x008000), (curses.COLOR_YELLOW, 0x808000),
-            (curses.COLOR_BLUE, 0x000080), (curses.COLOR_MAGENTA, 0x800080),
-            (curses.COLOR_CYAN, 0x008080), (curses.COLOR_WHITE, 0xc0c0c0),
-        ]
-        if curses.COLORS >= 16:
-            palette += [(index + 8, color) for index, color in enumerate(
-                (0x808080, 0xff0000, 0x00ff00, 0xffff00,
-                 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff))]
-        if curses.COLORS >= 256:
-            palette += [(16 + 36 * r + 6 * g + b,
-                         (levels[r] << 16) | (levels[g] << 8) | levels[b])
-                        for levels in ((0, 95, 135, 175, 215, 255),)
-                        for r in range(6) for g in range(6) for b in range(6)]
-            palette += [(232 + i, ((8 + 10 * i) << 16) | ((8 + 10 * i) << 8) | (8 + 10 * i))
-                        for i in range(24)]
-        def distance(entry):
-            value = entry[1]
-            return sum((((rgb >> shift) & 255) - ((value >> shift) & 255)) ** 2
-                       for shift in (16, 8, 0))
-        fg = min(palette, key=distance)[0]
+        fg = nearest_color(tuple((rgb >> shift) & 255 for shift in (16, 8, 0)), terminal_palette())
         bg = {'blue': curses.COLOR_BLUE, 'black': curses.COLOR_BLACK,
               'cyan': curses.COLOR_CYAN}[background]
         if fg == bg:
             bg = curses.COLOR_BLACK if bg != curses.COLOR_BLACK else curses.COLOR_BLUE
         key = (fg, bg)
         if key not in self.pairs:
-            if len(self.pairs) + 1 >= curses.COLOR_PAIRS:
+            if len(self.pairs) + 1 >= self.image_pair_start:
                 result = curses.A_REVERSE if selected else 0
                 self.color_cache[cache_key] = result
                 return result
@@ -250,6 +271,70 @@ class ConsoleUI:
     def visible_rows(self):
         height, width = self.screen.getmaxyx()
         return max(1, height - (5 if height >= 6 and width >= 12 else 3))
+
+    def image_source(self, item):
+        info = item.get('info')
+        image = info.get('img') if isinstance(info, dict) else getattr(info, 'img', None)
+        cache = info.get('img_cache') if isinstance(info, dict) else getattr(info, 'img_cache', None)
+        image = image or item.get('image')
+        if isinstance(image, (list, tuple)):
+            image = next((value for value in image if value), None)
+        if image and not isinstance(image, (str, bytes, os.PathLike)):
+            log.warning('Unsupported artwork source type: %s', type(image).__name__)
+            return None, True
+        return os.fsdecode(image) if image else None, cache is not False
+
+    def image_attr(self, foreground, background):
+        key = (foreground, background)
+        if key not in self.image_pairs:
+            pair = self.image_pair_start + len(self.image_pairs)
+            if pair >= min(curses.COLOR_PAIRS, 256):
+                raise RuntimeError('Not enough terminal color pairs for artwork')
+            curses.init_pair(pair, foreground, background)
+            self.image_pairs[key] = curses.color_pair(pair)
+        return self.image_pairs[key]
+
+    def draw_image(self, item, y, x, height, width):
+        source, use_cache = self.image_source(item)
+        state, image = self.artwork.select(id(item), source, use_cache)
+        if state != 'ready':
+            message = {'empty': 'No image', 'loading': 'Loading image...',
+                       'error': 'Image unavailable'}[state]
+            self.put(y + height // 2, x + max(0, (width - len(message)) // 2), message, width)
+            return
+        if width <= 0 or height <= 0:
+            return
+        color_image = self.colors and self.image_colors >= 2
+        color_image = color_image and not self.image_color_failed
+        colors = self.image_colors if color_image else 8
+        cache_key = (id(image), width, height, colors, color_image)
+        if self.image_render is None or self.image_render[0] != cache_key:
+            converted, rgb = convert_image(image, width, height, colors)
+            palette = [nearest_color(color, terminal_palette()) for color in rgb] if color_image else rgb
+            self.image_render = (cache_key, image, converted, palette)
+            self.image_pairs.clear()
+        _, _, converted, palette = self.image_render
+        pixels = converted.load()
+        x += (width - converted.width) // 2
+        y += (height - (converted.height + 1) // 2) // 2
+        shades = ' .:-=+*#%@'
+        for row in range((converted.height + 1) // 2):
+            for col in range(converted.width):
+                top = palette[pixels[col, row * 2]]
+                bottom = palette[pixels[col, row * 2 + 1]] if row * 2 + 1 < converted.height else None
+                if color_image:
+                    try:
+                        attr = self.image_attr(top, bottom if bottom is not None else curses.COLOR_BLUE)
+                    except curses.error:
+                        log.warning('Terminal cannot initialize artwork colors; using monochrome', exc_info=True)
+                        self.image_color_failed = True
+                        return
+                    self.put(y + row, x + col, '▀', 1, attr)
+                else:
+                    bottom = top if bottom is None else bottom
+                    brightness = sum((top[i] + bottom[i]) * weight
+                                     for i, weight in enumerate((299, 587, 114))) // 2000
+                    self.put(y + row, x + col, shades[brightness * (len(shades) - 1) // 255], 1)
 
     def prompt_key(self):
         return self.screen.get_wch()
@@ -424,10 +509,16 @@ class ConsoleUI:
         path = ' / '.join(frame['title'] for frame in self.stack)
         framed = height >= 6 and width >= 12
         split = width * 2 // 3 if framed and width >= 70 else width
+        right_height = height - 3
+        image_height = (right_height + 1) // 2 if split < width and right_height >= 8 else 0
+        info_y = 1 + image_height
+        info_height = right_height - image_height
         if framed:
             self.panel(1, 0, height - 3, split, path or self.host.addon.name)
             if split < width:
-                self.panel(1, split, height - 3, width - split, 'Information')
+                if image_height:
+                    self.panel(1, split, image_height, width - split, 'Picture')
+                self.panel(info_y, split, info_height, width - split, 'Information')
         else:
             self.put_rich(1, 0, path or self.host.addon.name, width)
         if self.stack:
@@ -448,9 +539,14 @@ class ConsoleUI:
             if items and split < width:
                 item = items[self.index]
                 info_x, info_width = split + 2, width - split - 4
-                self.put_rich(2, info_x, item['title'], info_width)
-                for row, line in enumerate(rich_lines(self.details(item), info_width)[:max(0, height - 7)], 4):
+                if image_height:
+                    self.draw_image(item, 2, info_x, image_height - 2, info_width)
+                self.put_rich(info_y + 1, info_x, item['title'], info_width)
+                for row, line in enumerate(rich_lines(self.details(item), info_width)[:max(0, info_height - 4)],
+                                           info_y + 3):
                     self.put_styled(row, info_x, line, info_width)
+        if not image_height or not self.stack or not self.stack[-1]['items']:
+            self.artwork.select(None, None)
         if framed:
             self.fill(height - 2, 0, width)
             self.put_rich(height - 2, 1, self.status, width - 2)
@@ -469,11 +565,23 @@ class ConsoleUI:
             self.fetch(item['action'], delete_colors(str(item['title'])))
 
     def run(self):
-        self.host.load()
-        self.fetch({}, self.host.addon.name)
+        try:
+            self.host.load()
+            self.fetch({}, self.host.addon.name)
+            self.browse()
+        finally:
+            self.artwork.close()
+
+    def browse(self):
         while not self.quit:
             self.draw()
-            key = self.prompt_key()
+            self.screen.timeout(200)
+            try:
+                key = self.prompt_key()
+            except curses.error:
+                continue
+            finally:
+                self.screen.timeout(-1)
             items = self.stack[-1]['items'] if self.stack else []
             if key in ('q', 'Q'):
                 break

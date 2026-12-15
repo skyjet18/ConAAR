@@ -37,6 +37,12 @@ terminal supports them, and falls back to monochrome otherwise. Addon text
 supports inline `[COLOR name]...[/COLOR]`, `[B]...[/B]`, `[I]...[/I]` and
 `[CR]` formatting.
 
+On wide terminals, the selected item's local or HTTP(S) artwork appears above
+its information. Pillow converts images to terminal characters; the preview
+uses the terminal's available colors or monochrome shading. Artwork loads in
+the background and follows the addon's SSL verification setting. On small
+terminals the preview is hidden.
+
 Selecting a resolved stream displays its URL and associated information; no
 player is launched. The addon HTTP proxy listens only on `127.0.0.1` and runs
 only while conaar is open, so proxy URLs stop working when conaar exits.

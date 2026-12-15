@@ -4,6 +4,8 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from PIL import Image
+
 from conaar.ui import ConsoleUI, cell_width, markup_spans, rich_lines
 
 
@@ -54,7 +56,8 @@ class UITest(unittest.TestCase):
         self.patches.enter_context(patch('conaar.ui.curses.COLOR_PAIRS', 256, create=True))
 
     def ui(self, screen):
-        return ConsoleUI(screen, SimpleNamespace(addon=SimpleNamespace(name='Fixture')))
+        addon = SimpleNamespace(name='Fixture', path='.', get_setting=lambda name: False)
+        return ConsoleUI(screen, SimpleNamespace(addon=addon))
 
     def test_nested_inline_markup_and_line_breaks(self):
         spans = list(markup_spans('a[COLOR red]b[B]c[I]d[/I]e[/B]f[/COLOR]g[CR]h'))
@@ -88,8 +91,41 @@ class UITest(unittest.TestCase):
         self.assertEqual(screen.cells[3, 18][1],
                          ui.color_attr('white', 'blue') | getattr(curses, 'A_ITALIC', curses.A_UNDERLINE))
         self.assertEqual(screen.cells[2, 3][1], ui.color_attr('white', 'black', True))
-        self.assertIn('Information', screen.text(1, 53, 80))
+        self.assertIn('Picture', screen.text(1, 53, 80))
+        self.assertIn('Information', screen.text(12, 53, 80))
         self.assertEqual(screen.cells[2, 0][0], '│')
+
+    def test_artwork_is_drawn_above_information(self):
+        screen = Screen()
+        ui = self.ui(screen)
+        image = Image.new('RGB', (8, 8), 'red')
+        item = {'kind': 'video', 'title': 'Movie', 'image': '/tmp/cover.jpg',
+                'info': {'plot': 'Description'}}
+        ui.stack = [{'title': 'Fixture', 'items': [item]}]
+        with patch.object(ui.artwork, 'select', return_value=('ready', image)) as select:
+            ui.draw()
+        select.assert_called_with(id(item), '/tmp/cover.jpg', True)
+        self.assertTrue(any(char == '▀' for (row, col), (char, _) in screen.cells.items()
+                            if 2 <= row < 11 and 54 <= col < 79))
+        self.assertIn('Movie', screen.text(13, 55, 79))
+        self.assertIn('Description', screen.text(15, 55, 79))
+        self.assertTrue(all(pair >= ui.image_pair_start for pair in (
+            attr >> 8 for attr in ui.image_pairs.values())))
+
+    def test_info_image_overrides_item_image_and_can_disable_cache(self):
+        ui = self.ui(Screen())
+        item = {'image': 'fallback.png', 'info': {'img': ['cover.jpg'], 'img_cache': False}}
+        self.assertEqual(ui.image_source(item), ('cover.jpg', False))
+
+    def test_monochrome_artwork_is_visible(self):
+        with patch('conaar.ui.curses.has_colors', return_value=False):
+            screen = Screen()
+            ui = self.ui(screen)
+            ui.stack = [{'title': 'Fixture', 'items': [{'kind': 'video', 'title': 'Movie'}]}]
+            with patch.object(ui.artwork, 'select', return_value=('ready', Image.new('RGB', (8, 8), 'white'))):
+                ui.draw()
+            self.assertTrue(any(char == '@' for (row, col), (char, _) in screen.cells.items()
+                                if 2 <= row < 11 and 54 <= col < 79))
 
     def test_select_and_dialog_preserve_markup(self):
         screen = Screen(keys=('\n', 'x'))
