@@ -345,17 +345,24 @@ class ConsoleUI:
         return self.screen.get_wch()
 
     def message(self, message):
-        self.dialog('Message', str(message))
+        return self.dialog('Message', str(message), confirm=True)
 
-    def dialog(self, title, message):
+    def dialog(self, title, message, confirm=False):
         self.screen.erase()
         height, width = self.screen.getmaxyx()
-        self.bars(' CONAAR ', 'Press any key')
+        self.bars(' CONAAR ', 'Enter: confirm  Backspace/Esc: cancel' if confirm else 'Press any key')
         self.panel(1, 0, height - 2, width, title)
         for row, line in enumerate(rich_lines(message, width - 4)[:max(0, height - 4)], 2):
             self.put_styled(row, 2, line, width - 4)
         self.screen.refresh()
-        self.prompt_key()
+        while True:
+            key = self.prompt_key()
+            if not confirm:
+                return
+            if key in ('\n', '\r', curses.KEY_ENTER):
+                return True
+            if key in ('\x7f', '\b', curses.KEY_BACKSPACE, '\x1b'):
+                return False
 
     def text(self, title, text='', input_type='text'):
         self.screen.erase()

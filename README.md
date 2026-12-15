@@ -32,6 +32,7 @@ enabled in the addon settings.
 
 - Arrow keys or `j`/`k`: select an item; Page Up/Down: scroll.
 - Enter or Right: open; Backspace, Left or Escape: go back.
+- Message dialogs: Enter confirms; Backspace or Escape cancels.
 - `i`: load item details; `c`: context menu; `s`: addon settings; `q`: quit.
 
 The interface uses a Midnight Commander-inspired layout and colors when the

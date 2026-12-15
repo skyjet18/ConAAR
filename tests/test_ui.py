@@ -139,6 +139,17 @@ class UITest(unittest.TestCase):
         self.assertEqual(screen.text(3, 2, 12), 'and italic')
         self.assertTrue(screen.cells[3, 6][1] & getattr(curses, 'A_ITALIC', curses.A_UNDERLINE))
 
+    def test_message_returns_confirmation_or_cancellation(self):
+        for key, expected in (('\n', True), ('\r', True), (curses.KEY_ENTER, True),
+                              ('\x1b', False), ('\x7f', False), ('\b', False),
+                              (curses.KEY_BACKSPACE, False)):
+            with self.subTest(key=key):
+                screen = Screen(keys=('x', key))
+                ui = self.ui(screen)
+                self.assertIs(ui.message('Test message'), expected)
+                self.assertIn('Enter', screen.text(23, 0, 80))
+                self.assertIn('Esc', screen.text(23, 0, 80))
+
     def test_settings_display_enum_labels_and_keep_stored_keys(self):
         ui = self.ui(Screen())
         entries = [
