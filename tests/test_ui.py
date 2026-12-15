@@ -139,6 +139,38 @@ class UITest(unittest.TestCase):
         self.assertEqual(screen.text(3, 2, 12), 'and italic')
         self.assertTrue(screen.cells[3, 6][1] & getattr(curses, 'A_ITALIC', curses.A_UNDERLINE))
 
+    def test_settings_display_enum_labels_and_keep_stored_keys(self):
+        ui = self.ui(Screen())
+        entries = [
+            {'id': 'quality', 'label': 'Quality', 'type': 'keyenum',
+             'values': '0;Unlimited|8;8 Mbit/s'},
+            {'id': 'region', 'label': 'Region', 'type': 'labelenum',
+             'lvalues': 'sk;Slovakia|cz;Czech Republic'},
+            {'id': 'plain', 'type': 'labelenum', 'values': 'SK|CZ'},
+            {'id': 'unknown', 'type': 'keyenum', 'values': 'a;Option A'},
+            {'id': 'password', 'type': 'password'},
+            {'id': 'index', 'type': 'enum', 'values': 'First|Second'},
+        ]
+        values = {'quality': '0', 'region': 'cz', 'plain': 'SK', 'unknown': 'old',
+                  'password': 'secret', 'index': '1'}
+        ui.host.addon.settings = SimpleNamespace(entries={e['id']: e for e in entries})
+        ui.host.addon.get_setting = values.get
+        ui.host.addon.set_setting = values.__setitem__
+        ui.host.provider = SimpleNamespace(logged_in=True)
+        with patch.object(ui, 'select', side_effect=[0, 1, 1, 0, -1]) as select:
+            ui.settings()
+
+        self.assertEqual(select.call_args_list[0].args[0], [
+            'Quality: Unlimited', 'Region: Czech Republic', 'plain: SK', 'unknown: old',
+            'password: ********', 'index: 1'])
+        self.assertEqual(select.call_args_list[1].args[0], ['Unlimited', '8 Mbit/s'])
+        self.assertEqual(select.call_args_list[2].args[0][0], 'Quality: 8 Mbit/s')
+        self.assertEqual(select.call_args_list[3].args[0], ['Slovakia', 'Czech Republic'])
+        self.assertEqual(select.call_args_list[4].args[0][1], 'Region: Slovakia')
+        self.assertEqual(values['quality'], '8')
+        self.assertEqual(values['region'], 'sk')
+        self.assertFalse(ui.host.provider.logged_in)
+
     def test_monochrome_small_screen_and_scroll(self):
         with patch('conaar.ui.curses.has_colors', return_value=False):
             screen = Screen(8, 24)

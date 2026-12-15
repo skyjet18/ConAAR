@@ -26,6 +26,11 @@ COLORS = {
 TAG = re.compile(r'\[(?:(COLOR)\s+([^\]]+)|(/?)(B|I|COLOR)|(CR))\]', re.IGNORECASE)
 
 
+def setting_options(entry):
+    options = entry.get('values', entry.get('lvalues', '')).split('|')
+    return [(v.split(';', 1)[0], v.split(';', 1)[-1]) for v in options]
+
+
 def markup_spans(text):
     """Yield text and its nested color, bold and italic attributes."""
     text = str(text)
@@ -418,6 +423,8 @@ class ConsoleUI:
             labels = []
             for entry in entries:
                 value = self.host.addon.get_setting(entry['id'])
+                if entry.get('type') in ('keyenum', 'labelenum'):
+                    value = next((label for key, label in setting_options(entry) if key == value), value)
                 labels.append('{}: {}'.format(entry.get('label', entry['id']),
                                                '********' if entry.get('type') == 'password' and value else value))
             selected = self.select(labels, 'Addon settings')
@@ -429,8 +436,7 @@ class ConsoleUI:
             if kind == 'bool':
                 value = not current
             elif kind in ('keyenum', 'labelenum', 'enum'):
-                options = entry.get('values', entry.get('lvalues', '')).split('|')
-                pairs = [(v.split(';', 1)[0], v.split(';', 1)[-1]) for v in options]
+                pairs = setting_options(entry)
                 chosen = self.select([v[1] for v in pairs], entry.get('label', name))
                 if chosen < 0:
                     continue
