@@ -59,6 +59,10 @@ Enigma2 management endpoints, hardware-specific services and native DRM are
 not implemented. Available URLs do not guarantee that protected streams can
 be played. Third-party sites, login requirements and dependencies can change.
 
+`ArchivCZSK.get_addon(id).get_info(...)` supports metadata and data paths for
+addons in the supplied repository. Other methods on referenced addons are not
+implemented.
+
 Run the tests with (they use loopback connections but no external services):
 
 ```sh

@@ -1,5 +1,6 @@
 import json
 import io
+import importlib
 import logging
 import os
 import subprocess
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.parse import urlsplit
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 from conaar.host import Host, Settings
 from conaar.httpserver import AddonHttpRequestHandler, Request as ServerRequest
@@ -169,6 +170,82 @@ class HostTest(unittest.TestCase):
         self.hosts.append(host)
         self.assertEqual(host.addon.id, 'plugin.video.tvlux')
 
+    def test_archivczsk_addon_lookup_and_data_paths(self):
+        host = self.host('plugin_video_tvlux')
+        host.load()
+        from conaar.host import ArchivCZSK as ConsoleArchivCZSK
+        from tools_archivczsk import ArchivCZSK
+        self.assertIs(ArchivCZSK, ConsoleArchivCZSK)
+        self.assertIs(ArchivCZSK.get_addon('plugin.video.tvlux'), host.addon)
+        tools = ArchivCZSK.get_addon('tools.cenc')
+        self.assertIs(tools, ArchivCZSK.get_addon('tools.cenc'))
+        self.assertEqual(tools.get_info('id'), 'tools.cenc')
+        self.assertEqual(tools.get_info('name'), 'Content encryption support')
+        self.assertEqual(tools.get_info('path'), os.path.join(REPO, 'tools_cenc'))
+        self.assertEqual(tools.get_info('data_path'), os.path.join(self.temp.name, 'tools.cenc'))
+        self.assertEqual(tools.get_info('tmp_path'), self.temp.name)
+        self.assertEqual(tools.get_info('type'), 'tools')
+        self.assertIsNone(tools.get_info('not-a-field'))
+        self.assertTrue(os.path.isdir(tools.get_info('data_path')))
+        self.assertEqual(ArchivCZSK.get_addon('plugin.video.stream-cinema').get_info('id'),
+                         'plugin.video.stream-cinema')
+        with self.assertRaises(KeyError):
+            ArchivCZSK.get_addon('tools.missing')
+        with self.assertRaises(KeyError):
+            ArchivCZSK.get_addon('../invalid')
+
+        other_data = os.path.join(self.temp.name, 'other')
+        other = Host(REPO, 'plugin_video_tvlux', other_data, self.temp.name, language='en')
+        self.hosts.append(other)
+        with patch('conaar.host.importlib.import_module', side_effect=ImportError('fixture')):
+            with self.assertRaises(ImportError):
+                other.load()
+        self.assertIs(ArchivCZSK.get_addon('tools.cenc'), tools)
+        other.load()
+        self.assertEqual(ArchivCZSK.get_addon('tools.cenc').get_info('data_path'),
+                         os.path.join(other_data, 'tools.cenc'))
+        other.close()
+        self.hosts.remove(other)
+        self.assertIs(ArchivCZSK.get_addon('tools.cenc'), tools)
+
+    def test_addon_lookup_is_active_while_addon_imports(self):
+        host = self.host('plugin_video_tvlux')
+        expected = os.path.join(self.temp.name, 'tools.cenc')
+
+        def import_addon(name, package):
+            from tools_archivczsk import ArchivCZSK
+            self.assertEqual(ArchivCZSK.get_addon('tools.cenc').get_info('data_path'), expected)
+            return SimpleNamespace(main=lambda addon: SimpleNamespace(
+                run=lambda *args: [], shutdown=lambda: None))
+
+        with patch('conaar.host.importlib.import_module', side_effect=import_addon):
+            host.load()
+
+    def test_cenc_modules_use_conaar_addon_data_path(self):
+        host = self.host('plugin_video_tvlux')
+        host.load()
+        names = {
+            'tools_cenc.pr.cdm': None,
+            'tools_cenc.pr.cdm.cdm': ('Cdm',),
+            'tools_cenc.pr.cdm.device': ('Device',),
+            'tools_cenc.pr.cdm.system': None,
+            'tools_cenc.pr.cdm.system.pssh': ('PSSH',),
+            'tools_cenc.pr.cdm.system.util': ('Util',),
+            'tools_cenc.wvl3.cdm': ('cdm', 'deviceconfig'),
+        }
+        modules = {}
+        for name, attributes in names.items():
+            module = ModuleType(name)
+            module.__path__ = []
+            for attribute in attributes or ():
+                setattr(module, attribute, object())
+            modules[name] = module
+        with patch.dict(sys.modules, modules):
+            for name in ('tools_cenc.pr.prdecryptcustom', 'tools_cenc.wvl3.wvdecryptcustom'):
+                sys.modules.pop(name, None)
+                module = importlib.import_module(name)
+                self.assertEqual(module.DATA_PATH, os.path.join(self.temp.name, 'tools.cenc'))
+
     def test_setting_types_and_notifiers(self):
         path = os.path.join(self.temp.name, 'settings.xml')
         with open(path, 'w', encoding='utf-8') as stream:
@@ -315,6 +392,9 @@ for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
     sys.modules[name] = module
 core_client = object()
 sys.modules["Plugins.Extensions.archivCZSK.engine"].client = core_client
+core = types.ModuleType("Plugins.Extensions.archivCZSK.archivczsk")
+core.ArchivCZSK = object()
+sys.modules[core.__name__] = core
 package = types.ModuleType("compat_test")
 package.__path__ = []
 sys.modules["compat_test"] = package
@@ -325,6 +405,7 @@ spec = importlib.util.spec_from_file_location("compat_test.compat", sys.argv[1])
 compat = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compat)
 assert compat.client is core_client
+assert compat.ArchivCZSK is core.ArchivCZSK
 assert compat.ArchivCZSKContentProvider("provider", "addon", x=1) == (("provider", "addon"), {"x": 1})
 '''
         subprocess.run([sys.executable, '-c', code, os.path.join(REPO, 'tools_archivczsk',
@@ -334,7 +415,7 @@ assert compat.ArchivCZSKContentProvider("provider", "addon", x=1) == (("provider
         host = self.host('plugin_video_ivysilani')
         host.load()
         from conaar.host import client as console_client
-        from tools_archivczsk.contentprovider.compat import client
+        from tools_archivczsk import client
         from tools_cenc import prdecrypt, wvdecrypt
         self.assertIs(client, console_client)
         self.assertIs(prdecrypt.client, client)
@@ -352,6 +433,9 @@ for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
     sys.modules[name] = module
 core_client = types.SimpleNamespace(log=logging.getLogger("core"))
 sys.modules["Plugins.Extensions.archivCZSK.engine"].client = core_client
+core = types.ModuleType("Plugins.Extensions.archivCZSK.archivczsk")
+core.ArchivCZSK = object()
+sys.modules[core.__name__] = core
 version = types.ModuleType("Plugins.Extensions.archivCZSK.version")
 version.version = "4.0.0"
 sys.modules[version.__name__] = version
@@ -359,8 +443,9 @@ installer = types.ModuleType("tools_archivczsk.player.installer")
 installer.run_exteplayer3_check_service = lambda: None
 sys.modules[installer.__name__] = installer
 from tools_cenc import prdecrypt, wvdecrypt
-from tools_archivczsk.contentprovider.compat import client
+from tools_archivczsk import ArchivCZSK, client
 assert client is core_client
+assert ArchivCZSK is core.ArchivCZSK
 assert prdecrypt.client is core_client
 assert wvdecrypt.client is core_client
 '''
@@ -384,6 +469,40 @@ sys.modules[installer.__name__] = installer
 sys.path.insert(0, sys.argv[1])
 import tools_archivczsk
 assert calls == [True]
+'''
+        subprocess.run([sys.executable, '-c', code, REPO], check=True)
+
+    def test_core_installer_can_import_compat_during_package_initialization(self):
+        code = '''
+import importlib, logging, sys, types
+for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
+             "Plugins.Extensions.archivCZSK.engine"):
+    module = types.ModuleType(name)
+    module.__path__ = []
+    sys.modules[name] = module
+calls = []
+addon = types.SimpleNamespace(
+    bgservice=types.SimpleNamespace(run_in_loop=lambda *args: calls.append(args[0])),
+    add_global_change_notifier=lambda *args, **kwargs: None)
+core = types.ModuleType("Plugins.Extensions.archivCZSK.archivczsk")
+core.ArchivCZSK = types.SimpleNamespace(get_addon=lambda name: addon)
+sys.modules[core.__name__] = core
+client = types.ModuleType("Plugins.Extensions.archivCZSK.engine.client")
+client.log = logging.getLogger("core")
+client.config = types.SimpleNamespace(plugins=types.SimpleNamespace(
+    archivCZSK=types.SimpleNamespace(videoPlayer=types.SimpleNamespace(
+        replace_exteplayer3=types.SimpleNamespace(value=False)))))
+sys.modules[client.__name__] = client
+sys.modules["Plugins.Extensions.archivCZSK.engine"].client = client
+version = types.ModuleType("Plugins.Extensions.archivCZSK.version")
+version.version = "4.0"
+sys.modules[version.__name__] = version
+sys.path.insert(0, sys.argv[1])
+import tools_archivczsk
+from tools_archivczsk import ArchivCZSK, client as selected_client
+assert ArchivCZSK is core.ArchivCZSK
+assert selected_client is client
+assert calls == ["exteplayer3 check"]
 '''
         subprocess.run([sys.executable, '-c', code, REPO], check=True)
 

@@ -21,6 +21,27 @@ class client:
     log = log
 
 
+class ArchivCZSK:
+    _hosts = []
+
+    @classmethod
+    def get_addon(cls, addon_id):
+        if not cls._hosts:
+            raise RuntimeError('No conaar host is active')
+        return cls._hosts[-1].get_addon(addon_id)
+
+    @classmethod
+    def activate(cls, host):
+        if host in cls._hosts:
+            cls._hosts.remove(host)
+        cls._hosts.append(host)
+
+    @classmethod
+    def deactivate(cls, host):
+        if host in cls._hosts:
+            cls._hosts.remove(host)
+
+
 def icon(name):
     tools_path = os.path.dirname(sys.modules['tools_archivczsk'].__file__)
     return os.path.join(tools_path, 'resources', 'picture', name)
@@ -152,9 +173,8 @@ def read_translations(path):
     return translations
 
 
-class Addon:
+class AddonReference:
     def __init__(self, host, path, metadata, data_dir, language):
-        self.host = host
         self.path = path
         self.id = metadata.attrib['id']
         if not re.fullmatch(r'[A-Za-z0-9._-]+', self.id) or self.id in ('.', '..'):
@@ -163,18 +183,64 @@ class Addon:
         self.version = metadata.attrib['version']
         self.data_dir = os.path.join(data_dir, self.id)
         os.makedirs(self.data_dir, exist_ok=True)
+        extensions = metadata.findall('extension')
+        addon_type, import_name, entry_point, preload, deprecated = 'unknown', None, None, False, False
+        descriptions, broken, seekers, shortcuts = {}, None, [], []
+        for extension in extensions:
+            point = extension.get('point')
+            if point == 'archivczsk.addon.video':
+                addon_type = 'video'
+                import_name = extension.get('import-name', 'addon')
+                entry_point = extension.get('entry-point', 'main')
+                preload = extension.get('preload', 'no').lower() in ('yes', 'true')
+            elif point == 'archivczsk.addon.tools':
+                addon_type = 'tools'
+            elif point in ('xbmc.python.pluginsource', 'xbmc.addon.tools'):
+                addon_type = 'video' if point == 'xbmc.python.pluginsource' else 'tools'
+                deprecated = True
+            elif point in ('archivczsk.addon.repository', 'xbmc.addon.repository'):
+                addon_type = 'repository'
+            elif point in ('archivczsk.addon.metadata', 'xbmc.addon.metadata'):
+                broken = extension.findtext('broken')
+                for description in extension.findall('description'):
+                    descriptions[description.get('lang', 'en')] = description.text
+            elif point == 'archivczsk.addon.seeker':
+                seekers.append((extension.get('name', self.name), extension.get('id')))
+            elif point == 'archivczsk.addon.shortcut':
+                shortcuts.append(extension.get('name'))
+        description = descriptions.get(language)
+        if description is None and language in ('cs', 'sk'):
+            description = descriptions.get('sk' if language == 'cs' else 'cs')
+        changelog = next((os.path.join(path, name) for name in ('changelog.txt', 'Changelog.txt')
+                          if os.path.isfile(os.path.join(path, name))), None)
+        self.info = {
+            'path': self.path, 'data_path': self.data_dir, 'tmp_path': host.tmp_dir,
+            'id': self.id, 'name': self.name, 'version': self.version,
+            'image': os.path.join(path, 'icon.png'), 'type': addon_type,
+            'description': description if description is not None else descriptions.get('en', ''),
+            'broken': broken, 'deprecated': deprecated, 'import_name': import_name,
+            'import_entry_point': entry_point, 'import_preload': preload,
+            'seekers': seekers, 'shortcuts': shortcuts, 'changelog_path': changelog,
+            'requires': [{'addon': entry.get('addon'), 'version': entry.get('version'),
+                          'optional': entry.get('optional')} for entry in metadata.findall('./requires/import')],
+        }
+
+    def get_info(self, name):
+        if name not in self.info:
+            log.error('Cannot retrieve addon information %s for %s', name, self.id)
+            return None
+        return self.info[name]
+
+
+class Addon(AddonReference):
+    def __init__(self, host, path, metadata, data_dir, language):
+        super().__init__(host, path, metadata, data_dir, language)
+        self.host = host
         self.settings = Settings(os.path.join(path, 'resources', 'settings.xml'),
                                  os.path.join(self.data_dir, 'settings.json'))
         self.bgservice = BackgroundService()
         self.language = language
         self.translations = read_translations(os.path.join(path, 'resources', 'language', language + '.po'))
-
-    def get_info(self, name):
-        info = {'path': self.path, 'data_path': self.data_dir, 'id': self.id,
-                'name': self.name, 'version': self.version}
-        if name not in info:
-            raise KeyError('Unknown addon information: ' + name)
-        return info[name]
 
     def get_setting(self, name):
         return self.settings.get_setting(name)
@@ -215,9 +281,11 @@ class Host:
         self.check_dependencies(metadata, set())
         os.makedirs(data_dir, exist_ok=True)
         os.makedirs(tmp_dir, exist_ok=True)
+        self.data_dir = os.path.abspath(data_dir)
         self.tmp_dir = os.path.abspath(tmp_dir)
-        self.addon = Addon(self, self.path, metadata, os.path.abspath(data_dir),
+        self.addon = Addon(self, self.path, metadata, self.data_dir,
                            language or (locale.getlocale()[0] or 'en')[:2])
+        self.addons = {self.addon.id: self.addon}
         self.module_name = extension.get('import-name', 'addon')
         self.entry_point = extension.get('entry-point', 'main')
         self.provider = None
@@ -263,20 +331,53 @@ class Host:
                 return path
         raise ValueError('Addon not found: ' + name)
 
+    def get_addon(self, addon_id):
+        if addon_id in self.addons:
+            return self.addons[addon_id]
+        if not isinstance(addon_id, str) or not re.fullmatch(r'[A-Za-z0-9._-]+', addon_id):
+            raise KeyError(addon_id)
+        with os.scandir(self.repo) as entries:
+            for entry in entries:
+                if not entry.is_dir():
+                    continue
+                path = os.path.realpath(entry.path)
+                if os.path.commonpath((self.repo, path)) != self.repo:
+                    continue
+                manifest = os.path.join(path, 'addon.xml')
+                if not os.path.isfile(manifest):
+                    continue
+                try:
+                    metadata = ET.parse(manifest).getroot()
+                except (OSError, ET.ParseError):
+                    log.warning('Could not read addon manifest %s', manifest, exc_info=True)
+                    continue
+                if metadata.get('id') == addon_id:
+                    addon = AddonReference(self, path, metadata, self.data_dir, self.addon.language)
+                    self.addons[addon_id] = addon
+                    return addon
+        raise KeyError(addon_id)
+
     def load(self):
-        if self.repo not in sys.path:
-            sys.path.insert(0, self.repo)
-        package = os.path.basename(self.path)
-        source = os.path.join(self.path, self.module_name)
-        if os.path.isfile(source + '.pye') and not any(
-                os.path.isfile(source + suffix) for suffix in ('.py', '.pyc')):
-            raise ValueError('Encrypted addon modules are not supported by conaar')
-        module = importlib.import_module('.' + self.module_name, package)
-        provider = getattr(module, self.entry_point)(self.addon)
-        if not hasattr(provider, 'run'):
-            raise ValueError('Addon returned an unsupported provider')
-        self.provider = provider
-        return provider
+        ArchivCZSK.activate(self)
+        loaded = False
+        try:
+            if self.repo not in sys.path:
+                sys.path.insert(0, self.repo)
+            package = os.path.basename(self.path)
+            source = os.path.join(self.path, self.module_name)
+            if os.path.isfile(source + '.pye') and not any(
+                    os.path.isfile(source + suffix) for suffix in ('.py', '.pyc')):
+                raise ValueError('Encrypted addon modules are not supported by conaar')
+            module = importlib.import_module('.' + self.module_name, package)
+            provider = getattr(module, self.entry_point)(self.addon)
+            if not hasattr(provider, 'run'):
+                raise ValueError('Addon returned an unsupported provider')
+            self.provider = provider
+            loaded = True
+            return provider
+        finally:
+            if not loaded:
+                ArchivCZSK.deactivate(self)
 
     def message(self, message):
         if self.ui is None:
@@ -301,4 +402,7 @@ class Host:
             if self.provider:
                 self.provider.shutdown()
         finally:
-            self.server.close()
+            try:
+                self.server.close()
+            finally:
+                ArchivCZSK.deactivate(self)
