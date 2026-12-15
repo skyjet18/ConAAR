@@ -384,7 +384,8 @@ class HostTest(unittest.TestCase):
 
     def test_archivczsk_selector_delegates_to_existing_provider(self):
         code = '''
-import importlib.util, sys, types
+import sys, types
+sys.path.insert(0, sys.argv[1])
 for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
              "Plugins.Extensions.archivCZSK.engine"):
     module = types.ModuleType(name)
@@ -395,21 +396,18 @@ sys.modules["Plugins.Extensions.archivCZSK.engine"].client = core_client
 core = types.ModuleType("Plugins.Extensions.archivCZSK.archivczsk")
 core.ArchivCZSK = object()
 sys.modules[core.__name__] = core
-package = types.ModuleType("compat_test")
-package.__path__ = []
-sys.modules["compat_test"] = package
-module = types.ModuleType("compat_test.archivczsk_provider")
+installer = types.ModuleType("tools_archivczsk.player.installer")
+installer.run_exteplayer3_check_service = lambda: None
+sys.modules[installer.__name__] = installer
+module = types.ModuleType("tools_archivczsk.contentprovider.archivczsk_provider")
 module.ArchivCZSKContentProvider = lambda *args, **kwargs: (args, kwargs)
 sys.modules[module.__name__] = module
-spec = importlib.util.spec_from_file_location("compat_test.compat", sys.argv[1])
-compat = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(compat)
-assert compat.client is core_client
-assert compat.ArchivCZSK is core.ArchivCZSK
-assert compat.ArchivCZSKContentProvider("provider", "addon", x=1) == (("provider", "addon"), {"x": 1})
+from tools_archivczsk import ArchivCZSK, ArchivCZSKContentProvider, client
+assert client is core_client
+assert ArchivCZSK is core.ArchivCZSK
+assert ArchivCZSKContentProvider("provider", "addon", x=1) == (("provider", "addon"), {"x": 1})
 '''
-        subprocess.run([sys.executable, '-c', code, os.path.join(REPO, 'tools_archivczsk',
-                       'contentprovider', 'compat.py')], check=True)
+        subprocess.run([sys.executable, '-c', code, REPO], check=True)
 
     def test_console_client_is_shared_with_cenc(self):
         host = self.host('plugin_video_ivysilani')
@@ -455,10 +453,15 @@ assert wvdecrypt.client is core_client
         code = '''
 import importlib, sys, types
 for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",
+             "Plugins.Extensions.archivCZSK.engine",
              "tools_archivczsk.player"):
     module = types.ModuleType(name)
     module.__path__ = []
     sys.modules[name] = module
+sys.modules["Plugins.Extensions.archivCZSK.engine"].client = object()
+core = types.ModuleType("Plugins.Extensions.archivCZSK.archivczsk")
+core.ArchivCZSK = object()
+sys.modules[core.__name__] = core
 version = types.ModuleType("Plugins.Extensions.archivCZSK.version")
 version.version = "4.0"
 sys.modules[version.__name__] = version
@@ -472,7 +475,7 @@ assert calls == [True]
 '''
         subprocess.run([sys.executable, '-c', code, REPO], check=True)
 
-    def test_core_installer_can_import_compat_during_package_initialization(self):
+    def test_core_installer_can_import_host_interfaces_during_package_initialization(self):
         code = '''
 import importlib, logging, sys, types
 for name in ("Plugins", "Plugins.Extensions", "Plugins.Extensions.archivCZSK",

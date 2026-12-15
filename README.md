@@ -22,9 +22,11 @@ available port), and `--language` selects an addon translation such as `cs`.
 
 The default data directory is `~/.local/share/conaar`. Addon settings, including
 passwords, are stored as plaintext in each addon's `settings.json`; protect
-this directory accordingly. Detailed diagnostics are written to `conaar.log`
-in the data directory. The default SSL verification setting follows ArchivCZSK
-and can be enabled in the addon settings.
+this directory accordingly. Detailed diagnostics and Python stdout/stderr are
+written to `conaar.log` in the data directory. Native stderr is also captured;
+native or subprocess output written directly to stdout may still affect the
+display. The default SSL verification setting follows ArchivCZSK and can be
+enabled in the addon settings.
 
 ## Controls
 

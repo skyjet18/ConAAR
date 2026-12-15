@@ -91,7 +91,7 @@ class Settings:
         self.path = destination
         self.entries = {
             'loading_timeout': {'id': 'loading_timeout', 'label': 'Timeout', 'type': 'number', 'default': '10'},
-            'verify_ssl': {'id': 'verify_ssl', 'label': 'Verify SSL certificates', 'type': 'bool', 'default': 'false'},
+            'verify_ssl': {'id': 'verify_ssl', 'label': 'Verify SSL certificates', 'type': 'bool', 'default': 'true'},
         }
         if os.path.isfile(path):
             root = ET.parse(path).getroot()
